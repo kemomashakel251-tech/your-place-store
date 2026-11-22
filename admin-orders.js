@@ -234,6 +234,7 @@ function drawO(){
       <p>${o.c ? esc(o.c.g) : ''} - ${o.c ? esc(o.c.a) : ''}</p>
       ${typeof customerHistoryChip === 'function' ? customerHistoryChip(o) : ''}
       ${orderIssuesHtml(o)}
+      ${priceEditedChipHtml(o)}
       <div style="border-top:1px dashed #ddd;padding-top:8px">${itemsHtml}</div>
       ${paymentHtml}
       ${noteHtml}
@@ -246,6 +247,7 @@ function drawO(){
         <button class="btn small" style="background:#b45309;color:#fff" onclick="setSt('${o.id}','ret')">مرتجع</button>
         <button class="btn red small" onclick="setSt('${o.id}','cancel')">إلغاء الطلب</button>
         ${(typeof orderWaLink === 'function' && orderWaLink(o)) ? `<a class="btn green small" style="margin:0" href="${esc(orderWaLink(o))}" target="_blank" rel="noopener">💬 واتساب</a>` : ''}
+        <button class="btn small" style="background:#6366f1;color:#fff" onclick="openPriceEditor('${o.id}')">✏️ تعديل السعر</button>
         <button class="btn gray small" style="background:#444; color:#fff" onclick="printInvoice('${o.id}')">طباعة</button>
         <button class="btn red small" style="background:#dc3545" onclick="delOrder('${o.id}')">حذف</button>
       </div>
@@ -357,7 +359,8 @@ function orderIssues(o){
       let p = PROD.find(x => x.id == i.id);
       if(!p){ issues.push(`المنتج "${i.n}" مش موجود أو اتحذف`); return; }
       let cur = currentUnitPrice(p, Number(i.q));
-      if(Math.abs(cur - Number(i.v)) > 0.5) issues.push(`سعر "${i.n}" في الطلب (${r(i.v)}) غير سعره الحالي (${r(cur)})`);
+      // الطلب اللي إنت عدّلت سعره يدويًا مش بنحذّرك إنه مختلف عن سعر المنتج (ده مقصود)
+      if(!o.priceEdited && Math.abs(cur - Number(i.v)) > 0.5) issues.push(`سعر "${i.n}" في الطلب (${r(i.v)}) غير سعره الحالي (${r(cur)})`);
       if(p.maxQty && Number(i.q) > p.maxQty) issues.push(`كمية "${i.n}" (${i.q}) أكبر من الحد الأقصى (${p.maxQty})`);
       if(!isStockDeducted(o) && Number(i.q) > (p.stock || 0)) issues.push(`كمية "${i.n}" (${i.q}) أكبر من المخزون المتاح (${p.stock || 0})`);
     });
@@ -368,6 +371,138 @@ function orderIssuesHtml(o){
   let issues = orderIssues(o);
   if(!issues.length) return '';
   return `<div style="margin:6px 0;padding:8px 12px;border-radius:8px;font-size:13px;font-weight:700;background:#f8d7da;color:#842029">⚠️ راجع الطلب ده قبل ما تأكده:<ul style="margin:4px 18px 0">${issues.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+}
+
+// ================= تعديل سعر الطلب من اللوحة =================
+// بتعدّل سعر الوحدة لكل صنف + الشحن + الخصم. الكميات ماتتغيرش (عشان المخزون). الإجمالي بيتحسب
+// تلقائي بنفس معادلة المتجر: مجموع (سعر × كمية) + الشحن − الخصم. وبنسجّل إن السعر اتعدّل
+// والإجمالي الأصلي (أول مرة بس)، والفاتورة والإحصائيات وتصدير Excel بتاخد الأرقام الجديدة.
+function r2(n){ return Math.round((Number(n) || 0) * 100) / 100; }
+function computePricing(items, ship, coupon){
+  let sub = r2((items || []).reduce((t, i) => t + (Number(i.v) || 0) * (Number(i.q) || 0), 0));
+  let tot = r2(sub + (Number(ship) || 0) - (Number(coupon) || 0));
+  return { sub, tot };
+}
+
+let __priceEditOrderId = null;
+function closePriceEditor(){
+  let m = document.getElementById('priceEditModal');
+  if(m) m.remove();
+  __priceEditOrderId = null;
+}
+
+function openPriceEditor(id){
+  let o = ORD.find(x => x.id == id);
+  if(!o) return;
+  closePriceEditor();
+  __priceEditOrderId = id;
+  let items = o.items || [];
+  let paid = (typeof invoicePaymentLabels === 'function') ? invoicePaymentLabels(o) : [];
+  let optsText = (i) => {
+    let parts = [];
+    ['sizes', 'colors', 'custom'].forEach(k => { if(i[k]) Object.keys(i[k]).forEach(n => { if(i[k][n]) parts.push(n + (i[k][n] > 1 ? ' ×' + i[k][n] : '')); }); });
+    return parts.join(' / ');
+  };
+  let m = document.createElement('div');
+  m.id = 'priceEditModal';
+  m.style.cssText = 'position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.5);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:20px';
+  m.innerHTML = `
+    <div style="background:#fff;border-radius:14px;max-width:560px;width:100%;padding:18px;box-shadow:0 10px 40px #0006" dir="rtl">
+      <h3 style="margin:0 0 6px">✏️ تعديل سعر الطلب #${esc(String(o.orderNum || o.id).slice(-6))}</h3>
+      <p style="margin:0 0 12px;color:var(--muted);font-size:13px">${esc(o.c ? o.c.n : '')} — الإجمالي الحالي: <b>${r2(o.tot)}</b> جنيه${o.priceEdited && o.originalTot !== undefined ? ` (الأصلي: ${r2(o.originalTot)})` : ''}</p>
+      ${paid.length ? `<div style="background:#fff3cd;color:#664d03;padding:8px;border-radius:8px;font-size:13px;margin-bottom:10px">⚠️ العميل دفع إلكترونيًا (${esc(paid.join(' + '))})، والفاتورة هتكتب إن المبلغ اتدفع بالكامل والمطلوب 0 حتى لو غيّرت السعر.</div>` : ''}
+      ${o.st === 'ok' ? `<div style="background:#f8d7da;color:#842029;padding:8px;border-radius:8px;font-size:13px;margin-bottom:10px">الطلب ده اتسلّم، فتعديل السعر هيغيّر المبيعات والأرباح في الإحصائيات.</div>` : ''}
+      <div style="overflow-x:auto"><table style="width:100%;font-size:14px">
+        <thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead>
+        <tbody>${items.map((i, idx) => `<tr>
+          <td style="text-align:right"><b>${esc(i.n)}</b>${optsText(i) ? `<br><small style="color:var(--muted)">${esc(optsText(i))}</small>` : ''}</td>
+          <td>${esc(i.q)}</td>
+          <td><input type="number" min="0" step="any" inputmode="decimal" data-idx="${idx}" class="pe-price" value="${r2(i.v)}" style="width:90px;margin:0;padding:6px"></td>
+          <td class="pe-line">${r2((Number(i.v) || 0) * (Number(i.q) || 0))}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px">
+        <div><label style="font-size:13px"><b>الشحن (جنيه)</b></label><input type="number" min="0" step="any" id="peShip" value="${r2(o.ship)}" style="margin:4px 0 0"></div>
+        <div><label style="font-size:13px"><b>الخصم (جنيه)</b></label><input type="number" min="0" step="any" id="peCoupon" value="${r2(o.coupon)}" style="margin:4px 0 0"></div>
+      </div>
+      <div style="margin-top:12px;padding:10px;background:#f1f3f5;border-radius:10px;line-height:1.9">
+        المجموع الفرعي: <b id="peSub">0</b> جنيه<br>
+        الإجمالي النهائي: <b id="peTot" style="color:var(--main);font-size:18px">0</b> جنيه
+        <span id="peDiff" style="margin-right:8px;font-size:13px"></span>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+        <button class="btn green" style="margin:0;flex:1" id="peSave">💾 حفظ السعر</button>
+        <button class="btn gray" style="margin:0;flex:1" id="peCancel">إلغاء</button>
+      </div>
+    </div>`;
+  document.body.appendChild(m);
+
+  let read = () => {
+    let draft = items.map((i, idx) => ({ ...i, v: Number(m.querySelector(`.pe-price[data-idx="${idx}"]`).value) }));
+    return { draft, ship: Number(m.querySelector('#peShip').value), coupon: Number(m.querySelector('#peCoupon').value) };
+  };
+  let refresh = () => {
+    let { draft, ship, coupon } = read();
+    m.querySelectorAll('.pe-line').forEach((td, idx) => { td.innerText = r2((Number(draft[idx].v) || 0) * (Number(draft[idx].q) || 0)); });
+    let p = computePricing(draft, ship, coupon);
+    m.querySelector('#peSub').innerText = p.sub;
+    m.querySelector('#peTot').innerText = p.tot;
+    let diff = r2(p.tot - Number(o.tot || 0));
+    let d = m.querySelector('#peDiff');
+    d.innerText = diff === 0 ? '(من غير تغيير)' : `(${diff > 0 ? '+' : ''}${diff} عن الحالي)`;
+    d.style.color = diff === 0 ? 'var(--muted)' : (diff > 0 ? 'var(--green)' : 'var(--red)');
+  };
+  m.querySelectorAll('input').forEach(inp => inp.addEventListener('input', refresh));
+  m.querySelector('#peCancel').onclick = closePriceEditor;
+  m.addEventListener('click', (e) => { if(e.target === m) closePriceEditor(); });
+  m.querySelector('#peSave').onclick = () => savePriceEdit(id);
+  refresh();
+}
+
+async function savePriceEdit(id){
+  let o = ORD.find(x => x.id == id);
+  let m = document.getElementById('priceEditModal');
+  if(!o || !m) return;
+  let items = o.items || [];
+  // سعر الصنف لازم يتكتب (الخانة الفاضية مش معناها صفر — عشان ماتمسحش سعر بالغلط)،
+  // لكن الشحن والخصم لو سبتهم فاضيين معناها صفر.
+  let rawPrices = items.map((i, idx) => m.querySelector(`.pe-price[data-idx="${idx}"]`).value.trim());
+  if(rawPrices.some(v => v === '')) return alert('اكتب سعر لكل صنف');
+  let num = (sel) => { let v = m.querySelector(sel).value.trim(); return v === '' ? 0 : Number(v); };
+  let prices = rawPrices.map(Number);
+  let ship = num('#peShip');
+  let coupon = num('#peCoupon');
+  if([...prices, ship, coupon].some(n => !isFinite(n) || n < 0)) return alert('اكتب أرقام صحيحة (صفر أو أكتر) في كل الخانات');
+
+  let newItems = items.map((i, idx) => ({ ...i, v: r2(prices[idx]) }));
+  let p = computePricing(newItems, ship, coupon);
+  if(p.tot < 0) return alert('الإجمالي النهائي مايبقاش بالسالب — قلّل الخصم');
+  let unchanged = p.tot === r2(o.tot) && r2(ship) === r2(o.ship) && r2(coupon) === r2(o.coupon)
+    && newItems.every((i, idx) => r2(i.v) === r2(items[idx].v));
+  if(unchanged){ toast('مفيش تغيير في السعر'); closePriceEditor(); return; }
+  if(o.st === 'ok' && !confirm('الطلب ده اتسلّم. تعديل السعر هيغيّر المبيعات والأرباح في الإحصائيات. تكمل؟')) return;
+
+  let patch = {
+    items: newItems, ship: r2(ship), coupon: r2(coupon), subtotal: p.sub, tot: p.tot,
+    priceEdited: true,
+    originalTot: o.originalTot !== undefined ? o.originalTot : r2(o.tot),   // الأصلي بيتسجّل أول تعديل بس
+    editedAt: new Date().toISOString()
+  };
+  try{
+    await updateDoc(doc(db, "orders", id), patch);
+  }catch(e){
+    console.error(e);
+    return alert('تعذر حفظ السعر، حاول تاني');
+  }
+  Object.assign(o, patch);
+  closePriceEditor();
+  toast(`تم تعديل السعر — الإجمالي الجديد ${p.tot} جنيه`);
+  drawO();
+}
+
+// شارة على كارت الطلب لو السعر اتعدّل
+function priceEditedChipHtml(o){
+  if(!o.priceEdited) return '';
+  return `<div style="margin:6px 0;padding:6px 10px;border-radius:8px;font-size:13px;font-weight:700;background:#e0e7ff;color:#3730a3">✏️ السعر معدّل${o.originalTot !== undefined ? ` (الأصلي: ${r2(o.originalTot)} جنيه)` : ''}</div>`;
 }
 
 // ================= تغيير حالة الطلب =================
