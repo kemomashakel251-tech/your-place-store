@@ -155,6 +155,18 @@ document.addEventListener('click', () => {
 }, { once: true });
 updateAlertBtn();
 
+// المقاس/اللون لكل قطعة (بيتسجّل من صفحة الدفع الجديدة): ["XL/أسود", "L/أبيض"]. الطلبات القديمة مفيهاش الحقل ده.
+function variantsPairs(i){
+  if(!Array.isArray(i.variants)) return [];
+  return i.variants.map(v => [v.size, v.color, v.custom].filter(Boolean).join('/'));
+}
+// سطر "القطع: 1) XL/أسود • 2) L/أبيض" — بيظهر بس لو القطع أكتر من واحدة (عشان نعرف أنهي مقاس مع أنهي لون)
+function variantsLine(i){
+  let pairs = variantsPairs(i);
+  if(pairs.length < 2 || pairs.every(x => !x)) return '';
+  return pairs.map((x, n) => `${n + 1}) ${x || '-'}`).join(' • ');
+}
+
 let ORDER_FILTER = 'all';
 function setOrderFilter(f){
   ORDER_FILTER = f;
@@ -201,7 +213,9 @@ function drawO(){
         customText = Object.entries(i.custom).map(([k,v])=>`${esc(k)}: ${esc(v)}`).join(' - ');
         customText = `<div style="margin-right:15px;color:#555">${customText}</div>`;
       }
-      return `<div style="margin-bottom:10px"><b>${esc(i.n)}</b> x${esc(i.q)} ${sizesText} ${colorsText} ${customText}</div>`
+      let vLine = variantsLine(i);
+      let variantsText = vLine ? `<div style="margin-right:15px;color:#0d6efd;font-weight:700">القطع: ${esc(vLine)}</div>` : '';
+      return `<div style="margin-bottom:10px"><b>${esc(i.n)}</b> x${esc(i.q)} ${sizesText} ${colorsText} ${customText}${variantsText}</div>`
     }).join('');
 
     // كل عنصر جوه payments عبارة عن data: URL ناتج من إعادة ترميز canvas (شوف
@@ -640,8 +654,9 @@ function printInvoice(id){
       customText = Object.entries(i.custom).map(([k,v])=>`${esc(k)}: ${esc(v)}`).join(' - ');
     }
 
+    let vLine = variantsLine(i);
     return `<tr>
-      <td>${esc(i.n)}</td>
+      <td>${esc(i.n)}${vLine ? `<br><small>${esc(vLine)}</small>` : ''}</td>
       <td>${sizesText}</td>
       <td>${colorsText}</td>
       <td>${customText}</td>

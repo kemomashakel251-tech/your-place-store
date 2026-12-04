@@ -128,33 +128,84 @@ let COUPON=0;
 let VF_SCREENSHOT = null;
 let INSTA_SCREENSHOT = null;
 
-function setDist(id,type,key,val){
-  let opt = CHK_OPTS[id]; let totalQty = CART[id]; val = +val || 0; opt[type][key] = val;
-  let sum = Object.values(opt[type]).reduce((a,b)=>a+b,0);
+// ================= اختيار المقاس واللون بالأزرار (لكل قطعة) =================
+// بدل ما العميل يكتب أرقام، بيدوس على زرار المقاس/اللون لكل قطعة. لو الكمية ٢ بيظهر
+// صندوق لكل قطعة (قطعة ١، قطعة ٢...) وليها اختيارها. بنحوّل الاختيارات لـ opt.sizes/colors/custom
+// (عدّاد لكل مقاس/لون) زي ما كان، وكمان بنسجّل opt.pieces (المقاس واللون لكل قطعة).
+function stockOut(map, v){ return !!map && typeof map[v] === 'number' && map[v] <= 0; }
 
-  if(sum > totalQty){
-      toast('المجموع ماينفعش يزيد عن '+totalQty);
-      opt[type][key] = totalQty - (sum - val);
-      val = opt[type][key];
-      sum = totalQty;
-      let currentInput = document.querySelector(`#${type}-${id} input[oninput*="'${key}'"]`);
-      if(currentInput) currentInput.value = val;
-  }
+// الأبعاد المتاحة للمنتج: s = المقاس، c = اللون، x = الميزة الإضافية
+function optDims(p){
+  let en = (typeof LANG !== 'undefined' && LANG === 'en');
+  let dims = [];
+  if(p.sz && p.sz.length) dims.push({ key:'s', label: en ? 'Choose size' : 'اختار المقاس', what: en ? 'size' : 'المقاس', values: p.sz.map(v => ({ v, out: stockOut(p.stockBySize, v) })) });
+  if(p.cl && p.cl.length) dims.push({ key:'c', label: en ? 'Choose color' : 'اختار اللون', what: en ? 'color' : 'اللون', values: p.cl.map(v => ({ v, out: stockOut(p.stockByColor, v) })) });
+  if(p.customVariants && p.customVariants.length) dims.push({ key:'x', label: en ? 'Choose option' : 'اختار الميزة', what: en ? 'option' : 'الميزة',
+    values: p.customVariants.map(cv => ({ v: cv.name, out: typeof cv.stock === 'number' && cv.stock <= 0 })) });
+  return dims;
+}
 
-  let container = document.getElementById(type + '-' + id);
-  if(container) {
-      container.querySelectorAll('input').forEach(input => {
-        let inputVal = +input.value || 0;
-        if (sum >= totalQty && inputVal === 0) {
-          input.disabled = true;
-          input.style.backgroundColor = "#e9ecef";
-        } else {
-          input.disabled = false;
-          input.style.backgroundColor = "#fff";
-        }
-      });
+function syncFromPieces(id){
+  let opt = CHK_OPTS[id];
+  opt.sizes = {}; opt.colors = {}; opt.custom = {};
+  opt.pieces.forEach(pc => {
+    if(pc.s) opt.sizes[pc.s] = (opt.sizes[pc.s] || 0) + 1;
+    if(pc.c) opt.colors[pc.c] = (opt.colors[pc.c] || 0) + 1;
+    if(pc.x) opt.custom[pc.x] = (opt.custom[pc.x] || 0) + 1;
+  });
+}
+
+// عدد القطع = الكمية. الاختيار الوحيد المتاح بيتختار لوحده، والاختيار اللي خلص مخزونه بيتشال.
+function ensurePieces(id, p){
+  let opt = CHK_OPTS[id], q = CART[id];
+  if(!Array.isArray(opt.pieces)) opt.pieces = [];
+  while(opt.pieces.length < q) opt.pieces.push({});
+  opt.pieces.length = q;
+  optDims(p).forEach(d => {
+    let avail = d.values.filter(x => !x.out).map(x => x.v);
+    opt.pieces.forEach(pc => {
+      if(pc[d.key] != null && !avail.includes(pc[d.key])) delete pc[d.key];
+      if(pc[d.key] == null && avail.length === 1) pc[d.key] = avail[0];
+    });
+  });
+  syncFromPieces(id);
+}
+
+// أول اختيار ناقص: { i: رقم القطعة, what: اسم الاختيار } أو null
+function firstMissingPiece(id, p){
+  let opt = CHK_OPTS[id], dims = optDims(p);
+  for(let i = 0; i < opt.pieces.length; i++){
+    for(const d of dims){ if(opt.pieces[i][d.key] == null) return { i, what: d.what }; }
   }
-  calc();
+  return null;
+}
+
+function piecesHtml(id, p){
+  let opt = CHK_OPTS[id], dims = optDims(p);
+  if(!dims.length) return '';
+  let en = (typeof LANG !== 'undefined' && LANG === 'en');
+  let multi = opt.pieces.length > 1;
+  return opt.pieces.map((pc, i) => `<div class="piece-box" id="piece-${esc(id)}-${i}" style="margin-top:10px;padding:10px;border:1px solid #e5e7eb;border-radius:12px;background:#fff">
+      ${multi ? `<div style="display:flex;justify-content:space-between;align-items:center"><b>${en ? 'Piece' : 'قطعة'} ${i + 1}</b>${i > 0 ? `<button type="button" class="btn small gray" data-copy="${i}" data-pid="${esc(id)}" style="margin:0;padding:4px 10px;font-size:13px">📋 ${en ? 'Same as piece 1' : 'زي القطعة الأولى'}</button>` : ''}</div>` : ''}
+      ${dims.map(d => `<div style="margin-top:6px"><span style="font-weight:700;font-size:14px">${d.label}:</span><div>${d.values.map(x =>
+        `<button type="button" class="opt-btn ${pc[d.key] === x.v ? 'active' : ''} ${x.out ? 'disabled' : ''}" data-pid="${esc(id)}" data-piece="${i}" data-dim="${d.key}" data-val="${esc(x.v)}" ${x.out ? 'disabled' : ''}>${esc(x.v)}</button>`).join('')}</div></div>`).join('')}
+    </div>`).join('');
+}
+
+// بنعيد رسم أزرار المنتج ده بس (مش الصفحة كلها، عشان كود الخصم وصورة التحويل مايتمسحوش)
+function renderPieces(id){
+  let p = PROD.find(x => x.id == id), box = document.getElementById('pieces-' + id);
+  if(p && box) box.innerHTML = piecesHtml(id, p);
+}
+function pickOpt(id, idx, dim, val){
+  let opt = CHK_OPTS[id]; if(!opt || !opt.pieces[idx]) return;
+  opt.pieces[idx][dim] = val;
+  syncFromPieces(id); renderPieces(id);
+}
+function copyFirstPiece(id, idx){
+  let opt = CHK_OPTS[id]; if(!opt || !opt.pieces[idx]) return;
+  opt.pieces[idx] = { ...opt.pieces[0] };
+  syncFromPieces(id); renderPieces(id);
 }
 
 function calc(){
@@ -215,6 +266,15 @@ async function finish(){
       let p=PROD.find(x=>x.id==id);
       if(!p){ toast('منتج في السلة غير موجود، أعد المحاولة'); if(btn){btn.disabled=false;btn.innerText='تأكيد الطلب';} return; }
       let opt=CHK_OPTS[id]; let price = getPrice(p, CART[id]);
+      ensurePieces(id, p);
+      let missing = firstMissingPiece(id, p);
+      if(missing){
+        toast(CART[id] > 1 ? `اختار ${missing.what} للقطعة ${missing.i + 1} من ${p.n}` : `اختار ${missing.what} لـ ${p.n}`);
+        let box = document.getElementById(`piece-${id}-${missing.i}`);
+        if(box){ box.scrollIntoView({ behavior: 'smooth', block: 'center' }); box.style.borderColor = 'var(--red)'; setTimeout(() => { box.style.borderColor = '#e5e7eb'; }, 2500); }
+        if(btn){ btn.disabled = false; btn.innerText = 'تأكيد الطلب'; }
+        return;
+      }
       let sizeSum = Object.values(opt.sizes).reduce((a,b)=>a+b,0);
       let colorSum = Object.values(opt.colors).reduce((a,b)=>a+b,0);
       let customSum = Object.values(opt.custom||{}).reduce((a,b)=>a+b,0);
@@ -222,7 +282,7 @@ async function finish(){
       if(p.cl && p.cl.length && colorSum != CART[id]) { toast(`مجموع الالوان لازم يساوي ${CART[id]} للمنتج ${p.n}`); if(btn){btn.disabled=false;btn.innerText='تأكيد الطلب';} return; }
       if(p.customVariants && p.customVariants.length && customSum != CART[id]) { toast(`مجموع ${p.customVariants[0].name} لازم يساوي ${CART[id]} للمنتج ${p.n}`); if(btn){btn.disabled=false;btn.innerText='تأكيد الطلب';} return; }
       if(CART[id]>p.stock){ toast(`${i18n[LANG].max_stock} ${p.stock}`); if(btn){btn.disabled=false;btn.innerText='تأكيد الطلب';} return; }
-      items.push({id:id,n:p.n,d:p.d||'',v:price,q:CART[id],cost:p.cost||0,sizes:opt.sizes,colors:opt.colors,custom:opt.custom||{}});
+      items.push({id:id,n:p.n,d:p.d||'',v:price,q:CART[id],cost:p.cost||0,sizes:opt.sizes,colors:opt.colors,custom:opt.custom||{},variants:opt.pieces.map(pc => { let v = {}; if(pc.s != null) v.size = pc.s; if(pc.c != null) v.color = pc.c; if(pc.x != null) v.custom = pc.x; return v; })});
 
       // تحقق من المخزون الحالي (قراءة بس). المتصفح مابيكتبش على المنتجات خالص — لو سمحنا
       // للزائر يعدّل المخزون، أي حد يقدر يصفّره من الكونسول. الخصم الفعلي بيتم من لوحة
@@ -319,12 +379,12 @@ function applyPreselect(id, p){
   try{ all = JSON.parse(localStorage.getItem('preselect') || '{}') || {}; }catch(e){}
   let sel = all[id];
   if(!sel) return;
-  let total = CART[id];
-  let opt = CHK_OPTS[id];
   let pickedSizes = Object.keys(sel.sizes || {}).filter(k => (p.sz || []).includes(k));
   let pickedColors = Object.keys(sel.colors || {}).filter(k => (p.cl || []).includes(k));
-  if(pickedSizes.length === 1) opt.sizes = { [pickedSizes[0]]: total };
-  if(pickedColors.length === 1) opt.colors = { [pickedColors[0]]: total };
+  let piece = {};
+  if(pickedSizes.length === 1) piece.s = pickedSizes[0];
+  if(pickedColors.length === 1) piece.c = pickedColors[0];
+  if(Object.keys(piece).length) CHK_OPTS[id].pieces = Array.from({ length: CART[id] }, () => ({ ...piece }));   // نفس الاختيار لكل القطع
 }
 
 // InitiateCheckout: مرة واحدة لكل زيارة لصفحة الدفع
@@ -372,30 +432,7 @@ function renderCheckout(){
     if(!CHK_OPTS[id].custom) CHK_OPTS[id].custom = {};
     let opt = CHK_OPTS[id]; let totalQty = CART[id]; let price = getPrice(p, totalQty);
 
-    let sizeSum = Object.values(opt.sizes).reduce((a,b)=>a+b,0);
-    let colorSum = Object.values(opt.colors).reduce((a,b)=>a+b,0);
-    let customSum = Object.values(opt.custom).reduce((a,b)=>a+b,0);
-    if(sizeSum==0 && p.sz && p.sz.length) opt.sizes[p.sz[0]] = totalQty;
-    if(colorSum==0 && p.cl && p.cl.length) opt.colors[p.cl[0]] = totalQty;
-    if(customSum==0 && p.customVariants && p.customVariants.length) opt.custom[p.customVariants[0].name] = totalQty;
-    sizeSum = Object.values(opt.sizes).reduce((a,b)=>a+b,0);
-    colorSum = Object.values(opt.colors).reduce((a,b)=>a+b,0);
-    customSum = Object.values(opt.custom).reduce((a,b)=>a+b,0);
-
-    let sizeHtml = p.sz && p.sz.length? `<div id="sizes-${id}" style="margin-top:10px;"><b>المقاسات:</b><br>`+ p.sz.map(s=>{
-      let val = opt.sizes[s]||0; let isDisabled = (sizeSum >= totalQty) && val == 0; let bg = isDisabled ? '#e9ecef' : '#fff';
-      return `<div style="display:flex;align-items:center;gap:8px;margin:4px 0"><span>${esc(s)}:</span><input type="number" min="0" max="${totalQty}" value="${val}" ${isDisabled?'disabled':''} style="width:70px;padding:6px;background-color:${bg};" oninput="setDist('${id}','sizes','${esc(s)}',this.value)"></div>`
-    }).join('')+`</div>` : '';
-
-    let colorHtml = p.cl && p.cl.length? `<div id="colors-${id}" style="margin-top:10px;"><b>الألوان:</b><br>`+ p.cl.map(c=>{
-      let val = opt.colors[c]||0; let isDisabled = (colorSum >= totalQty) && val == 0; let bg = isDisabled ? '#e9ecef' : '#fff';
-      return `<div style="display:flex;align-items:center;gap:8px;margin:4px 0"><span>${esc(c)}:</span><input type="number" min="0" max="${totalQty}" value="${val}" ${isDisabled?'disabled':''} style="width:70px;padding:6px;background-color:${bg};" oninput="setDist('${id}','colors','${esc(c)}',this.value)"></div>`
-    }).join('')+`</div>` : '';
-
-    let customHtml = p.customVariants && p.customVariants.length? `<div id="custom-${id}" style="margin-top:10px;">`+ p.customVariants.map(cv=>{
-      let val = opt.custom[cv.name]||0; let isDisabled = (customSum >= totalQty) && val == 0; let bg = isDisabled ? '#e9ecef' : '#fff';
-      return `<div><b>${esc(cv.name)}:</b><br><div style="display:flex;align-items:center;gap:8px;margin:4px 0"><input type="number" min="0" max="${totalQty}" value="${val}" ${isDisabled?'disabled':''} style="width:70px;padding:6px;background-color:${bg};" oninput="setDist('${id}','custom','${esc(cv.name)}',this.value)"></div></div>`
-    }).join('')+`</div>` : '';
+    ensurePieces(id, p);
 
     let descriptionHtml = p.d ? `<p style="color:var(--muted); font-size:14px; margin: 8px 0; white-space: pre-line;">${esc(p.d)}</p>` : '';
 
@@ -423,9 +460,7 @@ function renderCheckout(){
       </div>
       ${checkMediaHtml}
       ${descriptionHtml}
-      ${sizeHtml}
-      ${colorHtml}
-      ${customHtml}
+      <div id="pieces-${esc(id)}">${piecesHtml(id, p)}</div>
       <h3 style="color:var(--main); margin-top:12px;">السعر: ${price*totalQty} جنيه</h3>
     </div>`
   }).join('');
@@ -480,6 +515,13 @@ function onPayMethodChange(){
   document.getElementById('vodafoneBox').style.display = (method === 'vodafone') ? 'block' : 'none';
   document.getElementById('instapayBox').style.display = (method === 'instapay') ? 'block' : 'none';
 }
+
+document.getElementById('checkList').addEventListener('click', function(e){
+  let b = e.target.closest('button[data-dim], button[data-copy]');
+  if(!b || b.disabled) return;
+  if(b.dataset.copy !== undefined) return copyFirstPiece(b.dataset.pid, +b.dataset.copy);
+  pickOpt(b.dataset.pid, +b.dataset.piece, b.dataset.dim, b.dataset.val);
+});
 
 window.updateCheckoutQty = function(id, d) {
     let p = PROD.find(x => x.id == id);

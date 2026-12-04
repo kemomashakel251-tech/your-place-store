@@ -40,6 +40,9 @@ function fillTemplate(text, vars){
 
 function orderItemsSummary(o){
   return (o.items || []).map(i => {
+    // طلب فيه أكتر من قطعة بمقاس/لون مختلف لكل قطعة: "هودي [XL/أسود + L/أبيض] x2"
+    let pairs = (typeof variantsPairs === 'function') ? variantsPairs(i) : [];
+    if(pairs.length >= 2 && pairs.some(Boolean)) return `${i.n || ''} [${pairs.join(' + ')}] x${i.q || 1}`;
     let opts = [];
     if(i.sizes) Object.keys(i.sizes).forEach(k => { if(i.sizes[k]) opts.push(k); });
     if(i.colors) Object.keys(i.colors).forEach(k => { if(i.colors[k]) opts.push(k); });
